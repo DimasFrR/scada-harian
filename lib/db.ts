@@ -398,12 +398,17 @@ export async function getMeasurements(filter: {
   const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
   const limit = filter.limit ?? 500;
   params.push(limit);
+  // Urutan KRONOLOGIS (paling awal dulu) — laporan dibaca seperti buku
+  // catatan lapangan: ronde jalan dari pagi (08:30) sampai siang (11:16).
+  // Atasan minta ini 30 Nov 2026 (sebelumnya DESC = terbaru dulu, jadi
+  // laporan 27 Nov kebaca terbalik: 11:16 di atas, 08:30 di bawah).
+  // Dipakai halaman Data + PDF + Print — ketiganya ikut berubah.
   return query<MeasurementRow>(
     `SELECT m.*, p.name AS point_name
        FROM measurements m
        JOIN points p ON p.id = m.point_id
        ${where}
-      ORDER BY m.date DESC, m.time DESC, p.sort_order ASC
+      ORDER BY m.date ASC, m.time ASC, p.sort_order ASC
       LIMIT $${params.length}`,
     params,
   );
