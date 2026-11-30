@@ -144,8 +144,9 @@ export function buildDataWorkbook(
   signerCell(leftRange(sigStart + 6), SIGNER_LEFT.nup);
   signerCell(rightRange(sigStart + 6), SIGNER_RIGHT.nup);
 
-  // --- Tampilan + print ---
-  ws.views = [{ state: "frozen", ySplit: HEADER_ROW }];
+  // --- Print ---
+  // (Dulu header dibekukan/freeze supaya kop + judul kolom diam saat scroll —
+  //  user 30 Nov 2026 minta dilepas, "kek biasanya": semua baris ikut ke-scroll.)
   ws.pageSetup = {
     orientation: "portrait",
     paperSize: 9, // A4

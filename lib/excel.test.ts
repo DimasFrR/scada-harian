@@ -75,6 +75,12 @@ describe("Excel laporan data (format surat resmi)", () => {
     expect(text.some((t) => t.startsWith("Tasikmalaya, "))).toBe(true);
   });
 
+  it("tidak ada freeze panes — semua baris ikut ke-scroll (permintaan user 30 Nov 2026)", () => {
+    const wb = buildDataWorkbook(ExcelJS, ROWS, "Laporan data pengukuran", "Tanggal: 2026-11-27", TINY_PNG);
+    const ws = wb.getWorksheet("Data Pengukuran")!;
+    expect(ws.views).toEqual([]);
+  });
+
   it("workbook bisa ditulis lalu dibaca kembali dengan jumlah baris yang sama", async () => {
     const wb = buildDataWorkbook(ExcelJS, ROWS, "Laporan data pengukuran", "Tanggal: 2026-11-27", TINY_PNG);
     const buf = await wb.xlsx.writeBuffer();
