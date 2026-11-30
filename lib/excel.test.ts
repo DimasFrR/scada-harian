@@ -20,7 +20,7 @@ describe("Excel laporan data", () => {
     expect(ws["A5"].v).toBe("2026-11-27");
     expect(ws["B5"].v).toBe("08:30");
     expect(ws["C5"].v).toBe("Kantor Pusat");
-    expect(ws["F7"].v).toBe("KOSONG");
+    expect(ws["F6"].v).toBe("KOSONG"); // baris ke-2 data = Prm. Bumi Asri
   });
 
   it("debit/tekanan berupa ANGKA (bisa di-sum di Excel), KOSONG = sel kosong", () => {
