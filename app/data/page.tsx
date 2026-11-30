@@ -1,4 +1,5 @@
 import Link from "next/link";
+import ExcelButton from "@/components/ExcelButton";
 import PdfButton, { type PdfAlarm, type PdfRow } from "@/components/PdfButton";
 import PrintButton from "@/components/PrintButton";
 import { computeAlarm, formatNum } from "@/lib/alarms";
@@ -73,7 +74,7 @@ export default async function DataPage({ searchParams }: Props) {
   return (
     <div>
       <h1>Data Pengukuran</h1>
-      <p className="lead">Semua data yang sudah diinput. Saring berdasarkan tanggal / titik, lalu unduh PDF.</p>
+      <p className="lead">Semua data yang sudah diinput. Saring berdasarkan tanggal / titik, lalu unduh PDF atau Excel.</p>
 
       <form className="card no-print" method="get" action="/data">
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
@@ -109,6 +110,12 @@ export default async function DataPage({ searchParams }: Props) {
           alarms={pdfAlarms}
           title="Laporan data pengukuran"
           subtitle={`${date ? `Tanggal: ${date}` : "Semua tanggal"}${pointId ? ` · Titik: ${points.find((p) => p.id === pointId)?.name ?? ""}` : ""}`}
+        />
+        <ExcelButton
+          rows={pdfRows}
+          title="Laporan data pengukuran"
+          subtitle={`${date ? `Tanggal: ${date}` : "Semua tanggal"}${pointId ? ` · Titik: ${points.find((p) => p.id === pointId)?.name ?? ""}` : ""}`}
+          date={date}
         />
         <PrintButton />
       </div>
