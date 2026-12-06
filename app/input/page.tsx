@@ -8,6 +8,7 @@ import {
   GPS_TIMEOUT_MS,
   gpsErrorMessage,
 } from "@/lib/photoGps";
+import { fetchAddress, fetchMapCanvas, formatDms } from "@/lib/photoMap";
 
 interface FormState {
   id: number | null;
@@ -211,16 +212,30 @@ export default function InputPage() {
     pointName: string;
     gps: { lat: number; lon: number } | null;
     dateTime: string;
+    address: string | null;
+    map: HTMLCanvasElement | null;
   }
 
-  // Bar gelap semi-transparan di bawah foto dengan 3 baris teks putih:
-  // nama titik, koordinat GPS (6 desimal) atau "GPS tidak tersedia",
-  // dan tanggal + jam WIB. Ukuran huruf mengikuti lebar foto; bar tidak
-  // pernah menutup lebih dari ~35% tinggi foto.
+  // Stempel gaya Timemark (6 Des 2026): peta mini di pojok kiri atas
+  // (satelit + pin merah), dan bar gelap semi-transparan di bawah foto
+  // dengan nama titik, alamat (kalau berhasil dicari), koordinat DMS
+  // atau "GPS tidak tersedia", dan tanggal + jam WIB. Ukuran huruf
+  // mengikuti lebar foto; bar tidak pernah menutup lebih dari ~35%
+  // tinggi foto. Tanpa alamat/peta (offline) stempel tetap jalan.
   function drawStamp(ctx: CanvasRenderingContext2D, canvas: HTMLCanvasElement, stamp: StampInfo) {
+    // Peta mini di pojok kiri atas, bingkai putih.
+    if (stamp.map) {
+      const mapW = Math.min(Math.round(canvas.width * 0.32), 360);
+      const pad = Math.round(mapW * 0.04) + 4;
+      const border = 4;
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(pad - border, pad - border, mapW + border * 2, mapW + border * 2);
+      ctx.drawImage(stamp.map, pad, pad, mapW, mapW);
+    }
     const lines = [
       stamp.pointName,
-      stamp.gps ? `Lat ${stamp.gps.lat.toFixed(6)}, Lon ${stamp.gps.lon.toFixed(6)}` : "GPS tidak tersedia",
+      ...(stamp.address ? [stamp.address] : []),
+      stamp.gps ? formatDms(stamp.gps.lat, stamp.gps.lon) : "GPS tidak tersedia",
       stamp.dateTime,
     ];
     let fontSize = Math.max(14, Math.min(34, Math.round(canvas.width * 0.024)));
@@ -299,7 +314,8 @@ export default function InputPage() {
 
   // GPS diambil dulu (tenggat keras ~10 detik, gagal = stempel
   // "GPS tidak tersedia" + tombol "Coba lagi"), lalu foto dikompres +
-  // distempel nama titik, koordinat, dan tanggal/jam WIB saat foto diambil.
+  // distempel nama titik, alamat + peta mini + koordinat DMS, dan
+  // tanggal/jam WIB saat foto diambil.
   // Foto & pengukuran TIDAK PERNAH gagal karena GPS.
   async function processPhoto(file: File) {
     if (!form.point_id) {
@@ -315,11 +331,25 @@ export default function InputPage() {
       if (error) setGpsError(error);
       const pointName =
         points.find((p) => String(p.id) === form.point_id)?.name ?? "Titik ukur";
+      // Alamat + peta mini (gaya Timemark): dicari paralel, gagal/offline
+      // = stempel tetap jalan tanpa keduanya. Foto tidak pernah gagal
+      // karena langkah ini.
+      let address: string | null = null;
+      let map: HTMLCanvasElement | null = null;
+      if (gps) {
+        setPhotoStatus("Mencari alamat & peta...");
+        [address, map] = await Promise.all([
+          fetchAddress(gps.lat, gps.lon),
+          fetchMapCanvas(gps.lat, gps.lon),
+        ]);
+      }
       setPhotoStatus("Mengompres & mengunggah foto...");
       const blob = await compressImage(file, {
         pointName,
         gps,
         dateTime: stampDateTimeWIB(),
+        address,
+        map,
       });
       const fd = new FormData();
       fd.append("file", blob, "foto.jpg");
