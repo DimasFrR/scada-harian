@@ -3,6 +3,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { nowWIB, parseIDNumber } from "@/lib/alarms";
 import type { MeasurementRow, PointRow } from "@/lib/db";
+import {
+  GPS_PERMISSION_DENIED_MESSAGE,
+  GPS_TIMEOUT_MS,
+  gpsErrorMessage,
+} from "@/lib/photoGps";
 
 interface FormState {
   id: number | null;
@@ -43,6 +48,11 @@ export default function InputPage() {
   const [photoEnabled, setPhotoEnabled] = useState<boolean | null>(null);
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [photoUploading, setPhotoUploading] = useState(false);
+  // Pesan error GPS terakhir (per kode: ditolak / tidak tersedia / timeout)
+  // + file foto terakhir, supaya tombol "Coba lagi" bisa mengulang deteksi
+  // GPS dan memproses ulang foto yang sama (port prototipe 2 Des 2026).
+  const [gpsError, setGpsError] = useState<string | null>(null);
+  const lastPhotoFile = useRef<File | null>(null);
   // Tahap unggah foto yang sedang berjalan ("Mengambil lokasi GPS..." lalu
   // "Mengompres & mengunggah foto...") + nomor urut unggahan agar hasil
   // unggahan basi (foto lama yang selesai belakangan) diabaikan.
@@ -108,34 +118,81 @@ export default function InputPage() {
     setForm((f) => ({ ...f, date: wib.date, time: wib.time }));
   }
 
-  // Stempel bukti lapangan ala aplikasi Timestamp Camera: tanggal + jam
-  // WIB dan koordinat GPS dibakar langsung ke foto (bukan metadata EXIF),
-  // jadi buktinya kelihatan di gambarnya sendiri.
-  // GPS diambil dengan akurasi tinggi; kalau ditolak / tidak tersedia /
-  // timeout (~10 detik), stempel tetap jalan dengan "GPS tidak tersedia" —
-  // foto & pengukuran TIDAK PERNAH gagal karena GPS.
-  async function getGPS(): Promise<{ lat: number; lon: number } | null> {
-    if (!("geolocation" in navigator)) return null;
+  // Deteksi GPS ala prototipe (2 Des 2026):
+  // 1) query izin dulu — kalau "denied", langsung beri petunjuk pengaturan,
+  //    jangan gantung menunggu;
+  // 2) getCurrentPosition akurasi tinggi, timeout 10 detik, maximumAge 0,
+  //    error ditangani eksplisit per kode (ditolak / tidak tersedia / timeout);
+  // 3) one-shot gagal (kecuali izin ditolak) -> watchPosition jalur kedua;
+  // 4) tenggat keras 10 detik total — tidak pernah mentok "menunggu GPS...",
+  //    termasuk saat callback tidak pernah terpanggil (penampil memblokir
+  //    lokasi di level iframe; di browser/APK asli GPS jalan normal).
+  // Gagal total = { gps: null, error } — foto tetap bisa disimpan dengan
+  // stempel "GPS tidak tersedia".
+  async function acquireGps(): Promise<{
+    gps: { lat: number; lon: number } | null;
+    error: string | null;
+  }> {
+    if (!("geolocation" in navigator)) {
+      return { gps: null, error: "Perangkat ini tidak mendukung GPS." };
+    }
+    try {
+      const perm = await navigator.permissions.query({
+        name: "geolocation",
+      });
+      if (perm.state === "denied") {
+        return { gps: null, error: GPS_PERMISSION_DENIED_MESSAGE };
+      }
+    } catch {
+      // permissions API tidak didukung (mis. Safari lama) — lanjut ke
+      // getCurrentPosition seperti biasa.
+    }
     return new Promise((resolve) => {
       let done = false;
-      const finish = (v: { lat: number; lon: number } | null) => {
-        if (!done) {
-          done = true;
-          resolve(v);
+      let watchId: number | null = null;
+      const finish = (r: {
+        gps: { lat: number; lon: number } | null;
+        error: string | null;
+      }) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+        resolve(r);
+      };
+      const timer = setTimeout(
+        () => finish({ gps: null, error: gpsErrorMessage(3) }),
+        GPS_TIMEOUT_MS,
+      );
+      const onOk = (pos: GeolocationPosition) =>
+        finish({
+          gps: { lat: pos.coords.latitude, lon: pos.coords.longitude },
+          error: null,
+        });
+      const onErr = (err: GeolocationPositionError) => {
+        // Izin ditolak: watchPosition akan gagal dengan cara yang sama,
+        // jadi tidak perlu jalur kedua.
+        if (err.code === 1) {
+          finish({ gps: null, error: gpsErrorMessage(err.code) });
+          return;
+        }
+        if (watchId === null) {
+          watchId = navigator.geolocation.watchPosition(
+            onOk,
+            (werr) => finish({ gps: null, error: gpsErrorMessage(werr.code) }),
+            {
+              enableHighAccuracy: true,
+              timeout: GPS_TIMEOUT_MS,
+              maximumAge: 0,
+            },
+          );
         }
       };
-      const timer = setTimeout(() => finish(null), 10000);
-      navigator.geolocation.getCurrentPosition(
-        (pos) => {
-          clearTimeout(timer);
-          finish({ lat: pos.coords.latitude, lon: pos.coords.longitude });
-        },
-        () => {
-          clearTimeout(timer);
-          finish(null);
-        },
-        { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 },
-      );
+      navigator.geolocation.getCurrentPosition(onOk, onErr, {
+        enableHighAccuracy: true,
+        timeout: GPS_TIMEOUT_MS,
+        maximumAge: 0,
+      });
     });
   }
 
@@ -240,22 +297,22 @@ export default function InputPage() {
     }
   }
 
-  async function onPhotoChange(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    e.target.value = ""; // boleh pilih file yang sama lagi
-    if (!file) return;
+  // GPS diambil dulu (tenggat keras ~10 detik, gagal = stempel
+  // "GPS tidak tersedia" + tombol "Coba lagi"), lalu foto dikompres +
+  // distempel nama titik, koordinat, dan tanggal/jam WIB saat foto diambil.
+  // Foto & pengukuran TIDAK PERNAH gagal karena GPS.
+  async function processPhoto(file: File) {
     if (!form.point_id) {
       setMsg({ kind: "err", text: "Pilih titik ukur dulu sebelum mengambil foto." });
       return;
     }
     const seq = ++photoSeq.current;
     setPhotoUploading(true);
+    setGpsError(null);
     try {
-      // GPS diambil dulu (maks ~10 detik, gagal = "GPS tidak tersedia"),
-      // lalu foto dikompres + distempel nama titik, koordinat, dan
-      // tanggal/jam WIB saat foto diambil.
       setPhotoStatus("Mengambil lokasi GPS...");
-      const gps = await getGPS();
+      const { gps, error } = await acquireGps();
+      if (error) setGpsError(error);
       const pointName =
         points.find((p) => String(p.id) === form.point_id)?.name ?? "Titik ukur";
       setPhotoStatus("Mengompres & mengunggah foto...");
@@ -279,8 +336,24 @@ export default function InputPage() {
     }
   }
 
+  async function onPhotoChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // boleh pilih file yang sama lagi
+    if (!file) return;
+    lastPhotoFile.current = file;
+    await processPhoto(file);
+  }
+
+  function retryGps() {
+    const file = lastPhotoFile.current;
+    if (!file || photoUploading) return;
+    void processPhoto(file);
+  }
+
   function clearPhoto() {
     setPhotoUrl(null);
+    setGpsError(null);
+    lastPhotoFile.current = null;
   }
 
   async function submit(e: React.FormEvent) {
@@ -463,6 +536,8 @@ export default function InputPage() {
             // bawah nama titik yang salah.
             if (nextPoint !== form.point_id && photoUrl) {
               setPhotoUrl(null);
+              setGpsError(null);
+              lastPhotoFile.current = null;
               setMsg({ kind: "ok", text: "Titik diganti — foto sebelumnya dihapus, ambil foto baru untuk titik ini." });
             }
             setForm({ ...form, point_id: nextPoint });
@@ -541,6 +616,14 @@ export default function InputPage() {
             />
             <p className="hint">Foto diambil dari kamera HP, otomatis dikompres (maks 1280px) dan diberi stempel nama titik, koordinat GPS, dan tanggal + jam (WIB) di bawah foto sebelum diunggah.</p>
             {photoUploading && <p className="muted">{photoStatus}</p>}
+            {gpsError && !photoUploading && (
+              <div style={{ marginTop: 8 }}>
+                <p className="hint" style={{ color: "var(--text)" }}>{gpsError}</p>
+                <button type="button" className="btn btn-secondary" onClick={retryGps}>
+                  Coba lagi
+                </button>
+              </div>
+            )}
             {photoUrl && (
               <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8 }}>
                 <a href={photoUrl} target="_blank" rel="noreferrer">

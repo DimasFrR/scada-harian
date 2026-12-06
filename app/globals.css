@@ -448,6 +448,49 @@ tr.clickable { cursor: pointer; }
 /* ---------- login ---------- */
 .login-card { max-width: 420px; margin: 48px auto 0; }
 
+/* Saklar geser Masuk / Daftar (port prototipe): panel navy bergeser
+   mengikuti mode yang aktif; form di bawah ikut bergeser. */
+.auth-switch {
+  position: relative;
+  display: flex;
+  background: var(--ice);
+  border: 1.5px solid var(--border);
+  border-radius: 999px;
+  padding: 4px;
+  margin: 16px 0 4px;
+}
+.auth-switch-pill {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 4px;
+  width: calc(50% - 4px);
+  background: var(--ocean);
+  border-radius: 999px;
+  transition: transform 0.3s ease;
+}
+.auth-switch-pill.right { transform: translateX(100%); }
+.auth-switch button {
+  position: relative;
+  flex: 1;
+  min-height: 44px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 15px;
+  cursor: pointer;
+  border-radius: 999px;
+}
+.auth-switch button.active { color: #fff; }
+.auth-slider { overflow: hidden; }
+.auth-track {
+  display: flex;
+  width: 200%;
+  transition: transform 0.35s ease;
+}
+.auth-panel { flex: 0 0 50%; padding: 12px 2px 0; }
+
 /* ---------- chart ---------- */
 .chart-box { background: rgba(255, 255, 255, 0.85); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); border: 1px solid var(--border); border-radius: 12px; padding: 12px; margin-bottom: 12px; }
 .chart-box svg { width: 100%; height: auto; display: block; }

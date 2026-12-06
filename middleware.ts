@@ -30,6 +30,7 @@ export async function middleware(req: NextRequest) {
 
   if (
     pathname === "/api/login" ||
+    pathname === "/api/signup" ||
     pathname.startsWith("/_next/") ||
     pathname === "/favicon.ico" ||
     pathname === "/manifest.webmanifest" ||

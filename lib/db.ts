@@ -2,7 +2,7 @@
 // Pool dibuat malas (lazy) — build TIDAK PERNAH menyentuh DB.
 // Kalau DATABASE_URL tidak diset, query() melempar DbNotConfigured dan
 // halaman/API menampilkan pesan setup, bukan crash.
-import { Pool } from "pg";
+import { Pool, PoolClient } from "pg";
 import { OCT_2026_BRANCH_ROWS } from "./monthlyBranchSeed";
 import { POINTS } from "./points";
 
@@ -102,6 +102,31 @@ export async function ensureSchema(): Promise<void> {
           measurement_id INTEGER PRIMARY KEY REFERENCES measurements(id) ON DELETE CASCADE,
           level TEXT NOT NULL,
           sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        -- Akun petugas (login username + password, maintenance 6 Des 2026).
+        -- username disimpan lowercase agar unik tanpa peduli huruf besar/kecil;
+        -- display_name = nama seperti diketik saat daftar. password_hash =
+        -- scrypt (salt + hash, format "scrypt$<saltHex>$<hashHex>").
+        -- Username "dimas" dicadangkan untuk login lama pemilik (password
+        -- bersama APP_PASSWORD) dan tidak bisa didaftar siapa pun.
+        CREATE TABLE IF NOT EXISTS users (
+          id SERIAL PRIMARY KEY,
+          username TEXT NOT NULL UNIQUE,
+          display_name TEXT NOT NULL,
+          password_hash TEXT NOT NULL,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        -- Rate limit login berbasis DB (maintenance 6 Des 2026, menggantikan
+        -- penyimpanan in-memory per instance serverless). 1 baris = 1 IP
+        -- (sudah dinormalisasi di lib/login-rate-limit.ts): failures =
+        -- epoch-ms tiap kegagalan dalam jendela, blocked_until = epoch-ms
+        -- akhir blokir (0 = tidak diblokir), in_flight = request login yang
+        -- sedang berjalan paralel untuk IP ini.
+        CREATE TABLE IF NOT EXISTS login_attempts (
+          ip TEXT PRIMARY KEY,
+          failures BIGINT[] NOT NULL DEFAULT '{}',
+          blocked_until BIGINT NOT NULL DEFAULT 0,
+          in_flight INTEGER NOT NULL DEFAULT 0
         );
       `);
       // Satu query untuk ketiga hitungan seed (dulu 2 query terpisah).
@@ -219,6 +244,28 @@ export async function query<T>(
     }
     return out as T;
   });
+}
+
+/** Jalankan fn di dalam satu transaksi Postgres (BEGIN/COMMIT/ROLLBACK).
+ * Dipakai rate limit login agar cek + catat percobaan dari satu IP
+ * atomik lintas instance serverless (SELECT ... FOR UPDATE mengunci
+ * baris IP itu sampai transaksi selesai). */
+export async function withTransaction<T>(
+  fn: (client: PoolClient) => Promise<T>,
+): Promise<T> {
+  await ensureSchema();
+  const client = await getPool().connect();
+  try {
+    await client.query("BEGIN");
+    const result = await fn(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 export interface PointRow {
