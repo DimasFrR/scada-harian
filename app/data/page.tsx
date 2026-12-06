@@ -63,6 +63,25 @@ export default async function DataPage({ searchParams }: Props) {
       reasons: a.reasons,
     }));
 
+  // Kelompokkan baris per tanggal (terbaru dulu) lalu per titik, supaya
+  // daftar panjang bisa digulung (6 Des 2026, permintaan user).
+  type DataRow = (typeof rows)[number];
+  const dateGroups: { date: string; points: { name: string; rows: DataRow[] }[] }[] = [];
+  for (const r of rows) {
+    let dg = dateGroups.find((g) => g.date === r.date);
+    if (!dg) {
+      dg = { date: r.date, points: [] };
+      dateGroups.push(dg);
+    }
+    let pg = dg.points.find((p) => p.name === r.point_name);
+    if (!pg) {
+      pg = { name: r.point_name, rows: [] };
+      dg.points.push(pg);
+    }
+    pg.rows.push(r);
+  }
+  dateGroups.reverse(); // rows datang terurut tanggal/jam naik -> terbaru dulu
+
   const qs = (d: string, p: string) => {
     const params = new URLSearchParams();
     if (d) params.set("date", d);
@@ -127,60 +146,68 @@ export default async function DataPage({ searchParams }: Props) {
       </p>
 
       <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-        <div className="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>Tanggal</th>
-                <th>Jam</th>
-                <th>Titik</th>
-                <th className="num">Debit (L/dtk)</th>
-                <th className="num">Tekanan (bar)</th>
-                <th>Foto</th>
-                <th>Status</th>
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((r) => {
-                const a = computeAlarm(r, null);
-                return (
-                  <tr key={r.id}>
-                    <td>{r.date}</td>
-                    <td>{r.time.slice(0, 5)}</td>
-                    <td>
-                      <b>{r.point_name}</b>
-                    </td>
-                    <td className="num">{formatNum(r.debit_lps)}</td>
-                    <td className="num">{formatNum(r.pressure_bar)}</td>
-                    <td>
-                      {r.photo_url ? (
-                        <a href={r.photo_url} target="_blank" rel="noreferrer">
-                          <img src={r.photo_url} alt="Foto" width={48} height={48} style={{ objectFit: "cover", borderRadius: 6, display: "block" }} />
-                        </a>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td>
-                      {r.is_empty && <span className="badge empty">KOSONG</span>}
-                      {a.level === "critical" && !r.is_empty && <span className="badge critical">KRITIS</span>}
-                      {a.level === "warning" && <span className="badge warning">PERINGATAN</span>}
-                      {a.level === "ok" && !r.is_empty && <span className="badge ok">NORMAL</span>}
-                    </td>
-                  </tr>
-                );
-              })}
-              {rows.length === 0 && (
-                <tr>
-                  <td colSpan={7} className="muted">
-                    Tidak ada data untuk filter ini.{" "}
-                    <Link href={qs("", "")}>Tampilkan semua</Link>
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+        {dateGroups.map((dg, di) => {
+          const total = dg.points.reduce((n, p) => n + p.rows.length, 0);
+          return (
+            <details key={dg.date} open={di === 0} className="data-group">
+              <summary>
+                {dg.date} · {total} baris
+              </summary>
+              {dg.points.map((pg) => (
+                <details key={pg.name} open={di === 0} className="data-subgroup">
+                  <summary>
+                    {pg.name} · {pg.rows.length} baris
+                  </summary>
+                  <div className="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Jam</th>
+                          <th className="num">Debit (L/dtk)</th>
+                          <th className="num">Tekanan (bar)</th>
+                          <th>Foto</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {pg.rows.map((r) => {
+                          const a = computeAlarm(r, null);
+                          return (
+                            <tr key={r.id}>
+                              <td>{r.time.slice(0, 5)}</td>
+                              <td className="num">{formatNum(r.debit_lps)}</td>
+                              <td className="num">{formatNum(r.pressure_bar)}</td>
+                              <td>
+                                {r.photo_url ? (
+                                  <a href={r.photo_url} target="_blank" rel="noreferrer">
+                                    <img src={r.photo_url} alt="Foto" width={48} height={48} style={{ objectFit: "cover", borderRadius: 6, display: "block" }} />
+                                  </a>
+                                ) : (
+                                  "—"
+                                )}
+                              </td>
+                              <td>
+                                {r.is_empty && <span className="badge empty">KOSONG</span>}
+                                {a.level === "critical" && !r.is_empty && <span className="badge critical">KRITIS</span>}
+                                {a.level === "warning" && <span className="badge warning">PERINGATAN</span>}
+                                {a.level === "ok" && !r.is_empty && <span className="badge ok">NORMAL</span>}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </details>
+              ))}
+            </details>
+          );
+        })}
+        {rows.length === 0 && (
+          <p className="muted" style={{ padding: 16 }}>
+            Tidak ada data untuk filter ini. <Link href={qs("", "")}>Tampilkan semua</Link>
+          </p>
+        )}
       </div>
     </div>
   );

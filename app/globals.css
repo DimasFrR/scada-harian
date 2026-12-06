@@ -291,6 +291,28 @@ details.admin-box summary {
   justify-content: space-between;
 }
 
+/* ---------- grup lipat di halaman Data (6 Des 2026) ---------- */
+/* Baris dikelompokkan per tanggal lalu per titik, bisa digulung supaya
+   daftar panjang tidak menjulur ke bawah. */
+.data-group { border-bottom: 1px solid var(--border-soft); }
+.data-group:last-child { border-bottom: none; }
+.data-group > summary {
+  cursor: pointer;
+  padding: 14px 16px;
+  font-weight: 800;
+  font-size: 15px;
+  background: var(--ice);
+  user-select: none;
+}
+.data-subgroup { border-top: 1px solid var(--border-soft); }
+.data-subgroup > summary {
+  cursor: pointer;
+  padding: 10px 16px 10px 32px;
+  font-weight: 700;
+  font-size: 14px;
+  user-select: none;
+}
+
 /* ---------- dashboard ---------- */
 .kpi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
 .kpi {

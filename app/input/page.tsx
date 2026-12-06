@@ -614,7 +614,6 @@ export default function InputPage() {
               disabled={photoUploading}
               className="sr-only"
             />
-            <p className="hint">Foto diambil dari kamera HP, otomatis dikompres (maks 1280px) dan diberi stempel nama titik, koordinat GPS, dan tanggal + jam (WIB) di bawah foto sebelum diunggah.</p>
             {photoUploading && <p className="muted">{photoStatus}</p>}
             {gpsError && !photoUploading && (
               <div style={{ marginTop: 8 }}>
