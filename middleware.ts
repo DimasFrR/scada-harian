@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { SESSION_COOKIE, getAppPassword, isValidSession } from "@/lib/auth";
+import {
+  SESSION_COOKIE,
+  getAppPassword,
+  isSessionRevokedEdge,
+  isValidSession,
+} from "@/lib/auth";
 
 // Lindungi semua route kecuali /login, /api/login, dan aset statis.
 export async function middleware(req: NextRequest) {
@@ -12,7 +17,12 @@ export async function middleware(req: NextRequest) {
   if (pathname === "/login") {
     const secret = getAppPassword();
     if (secret) {
-      const ok = await isValidSession(req.cookies.get(SESSION_COOKIE)?.value, secret);
+      const ok = await isValidSession(
+        req.cookies.get(SESSION_COOKIE)?.value,
+        secret,
+        Date.now(),
+        isSessionRevokedEdge,
+      );
       if (ok) {
         const next = req.nextUrl.searchParams.get("next");
         const dest =
@@ -47,7 +57,12 @@ export async function middleware(req: NextRequest) {
     return NextResponse.redirect(new URL("/login", req.url));
   }
 
-  const ok = await isValidSession(req.cookies.get(SESSION_COOKIE)?.value, secret);
+  const ok = await isValidSession(
+    req.cookies.get(SESSION_COOKIE)?.value,
+    secret,
+    Date.now(),
+    isSessionRevokedEdge,
+  );
   if (!ok) {
     const url = new URL("/login", req.url);
     if (pathname !== "/") url.searchParams.set("next", pathname);

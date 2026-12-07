@@ -54,6 +54,15 @@ export async function sendWaAlarm(message: string): Promise<WaSendResult> {
   }
 }
 
+/** Sanitasi field teks satu baris sebelum diinterpolasi ke pesan alarm WA
+ * (buang newline, pemisah baris Unicode, dan karakter kontrol). */
+export function sanitizeWaField(value: string): string {
+  return value
+    .replace(/[\r\n\u2028\u2029\x00-\x1f\x7f]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 /** Teks pesan alarm — singkat, jelas di HP, tanpa jargon. */
 export function formatAlarmMessage(input: {
   level: "critical" | "warning";
@@ -65,12 +74,24 @@ export function formatAlarmMessage(input: {
   pressure_bar: number | null;
 }): string {
   const level = input.level === "critical" ? "KRITIS" : "PERINGATAN";
+  const pointName = sanitizeWaField(input.pointName) || "-";
+  const reasons = input.reasons.map(sanitizeWaField).filter(Boolean);
+  const date = sanitizeWaField(input.date);
+  const time = sanitizeWaField(input.time);
+  const debitStr =
+    input.debit_lps === null || !Number.isFinite(input.debit_lps)
+      ? "-"
+      : String(input.debit_lps).replace(".", ",");
+  const pressureStr =
+    input.pressure_bar === null || !Number.isFinite(input.pressure_bar)
+      ? "-"
+      : String(input.pressure_bar).replace(".", ",");
   const lines = [
     `Alarm SCADA Harian — ${level}`,
-    `Titik: ${input.pointName}`,
-    ...input.reasons,
-    `Debit: ${input.debit_lps === null ? "-" : String(input.debit_lps).replace(".", ",")} L/dtk · Tekanan: ${input.pressure_bar === null ? "-" : String(input.pressure_bar).replace(".", ",")} bar`,
-    `${input.date} ${input.time} WIB`,
+    `Titik: ${pointName}`,
+    ...reasons,
+    `Debit: ${debitStr} L/dtk · Tekanan: ${pressureStr} bar`,
+    `${date} ${time} WIB`,
     `Cek di aplikasi SCADA Harian.`,
   ];
   return lines.join("\n");

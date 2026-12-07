@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { deletePhotoBlob, isBlobConfigured, isVercelBlobUrl } from "@/lib/blob";
 import { DbNotConfigured, getPoints, query } from "@/lib/db";
 
 function dbError(e: unknown) {
@@ -21,12 +22,27 @@ export async function GET() {
   }
 }
 
+const MAX_POINT_NAME_LENGTH = 100;
+const CONTROL_OR_NEWLINE_RE = /[\r\n\u2028\u2029\x00-\x1f\x7f]/;
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const name = String(body.name ?? "").trim();
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
     if (!name) {
       return NextResponse.json({ ok: false, error: "Nama titik wajib diisi." }, { status: 400 });
+    }
+    if (CONTROL_OR_NEWLINE_RE.test(name)) {
+      return NextResponse.json(
+        { ok: false, error: "Nama titik harus berupa satu baris teks tanpa baris baru atau karakter kontrol." },
+        { status: 400 },
+      );
+    }
+    if (name.length > MAX_POINT_NAME_LENGTH) {
+      return NextResponse.json(
+        { ok: false, error: `Nama titik maksimal ${MAX_POINT_NAME_LENGTH} karakter.` },
+        { status: 400 },
+      );
     }
     const rows = await query<{ id: number }>(
       `INSERT INTO points (name, sort_order)
@@ -49,7 +65,23 @@ export async function DELETE(req: NextRequest) {
     if (!id) {
       return NextResponse.json({ ok: false, error: "ID titik tidak valid." }, { status: 400 });
     }
+    const photos = isBlobConfigured()
+      ? await query<{ photo_url: string }>(
+          "SELECT DISTINCT photo_url FROM measurements WHERE point_id = $1 AND photo_url IS NOT NULL",
+          [id],
+        )
+      : [];
     await query("DELETE FROM points WHERE id = $1", [id]);
+    for (const row of photos) {
+      if (!isVercelBlobUrl(row.photo_url)) continue;
+      const refs = await query<{ id: number }>(
+        "SELECT id FROM measurements WHERE photo_url = $1 LIMIT 1",
+        [row.photo_url],
+      ).catch(() => [{ id: 1 }]);
+      if (refs.length === 0) {
+        await deletePhotoBlob(row.photo_url);
+      }
+    }
     return NextResponse.json({ ok: true });
   } catch (e) {
     return dbError(e);

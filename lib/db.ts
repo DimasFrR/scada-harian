@@ -85,7 +85,7 @@ export async function ensureSchema(): Promise<void> {
         -- (dibukukan di Tasik Barat); kehilangan/NRW/SL NULL = sel kosong
         -- di file sumber. Satu bulan bisa tidak punya baris sama sekali.
         CREATE TABLE IF NOT EXISTS monthly_branch_billed (
-          month TEXT NOT NULL,
+          month TEXT NOT NULL REFERENCES monthly_billed(month) ON DELETE CASCADE,
           branch TEXT NOT NULL,
           sort_order INTEGER NOT NULL DEFAULT 0,
           production_m3 NUMERIC NULL,
@@ -128,16 +128,32 @@ export async function ensureSchema(): Promise<void> {
           blocked_until BIGINT NOT NULL DEFAULT 0,
           in_flight INTEGER NOT NULL DEFAULT 0
         );
+        -- Daftar sesi yang sudah logout (revokasi server-side berdasarkan jti).
+        -- Dibersihkan otomatis dari entri yang sudah melewati expires_at tiap logout.
+        CREATE TABLE IF NOT EXISTS revoked_sessions (
+          jti TEXT PRIMARY KEY,
+          expires_at TIMESTAMPTZ NOT NULL,
+          revoked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+        CREATE INDEX IF NOT EXISTS idx_revoked_sessions_expires_at
+          ON revoked_sessions (expires_at);
       `);
       // Satu query untuk ketiga hitungan seed (dulu 2 query terpisah).
-      const { rows: counts } = await p.query<{ mb: string; p: string; bb: string }>(
+      const { rows: counts } = await p.query<{
+        mb: string;
+        p: string;
+        bb: string;
+        has_oct: boolean;
+      }>(
         `SELECT (SELECT COUNT(*)::text FROM monthly_billed) AS mb,
                 (SELECT COUNT(*)::text FROM points) AS p,
-                (SELECT COUNT(*)::text FROM monthly_branch_billed WHERE month = '2026-10') AS bb`,
+                (SELECT COUNT(*)::text FROM monthly_branch_billed WHERE month = '2026-10') AS bb,
+                EXISTS(SELECT 1 FROM monthly_billed WHERE month = '2026-10') AS has_oct`,
       );
       const mbCount = Number(counts[0].mb);
       const pointsCount = Number(counts[0].p);
       const branchCount = Number(counts[0].bb);
+      const hasOct = mbCount === 0 || counts[0].has_oct;
       // Seed Oktober 2026 (terverifikasi dari Lap DRD Excel, 18 Nov 2026)
       // — hanya bila tabel masih kosong.
       if (mbCount === 0) {
@@ -157,8 +173,9 @@ export async function ensureSchema(): Promise<void> {
           WHERE month = '2026-10' AND production_m3 IS NULL`,
       );
       // Seed rincian per cabang Okt 2026 (20 baris, dari file Bagian
-      // Produksi — lib/monthlyBranchSeed.ts) — hanya bila belum ada.
-      if (branchCount === 0) {
+      // Produksi — lib/monthlyBranchSeed.ts) — hanya bila bulan 2026-10
+      // memang ada di monthly_billed dan rincian cabangnya belum ada.
+      if (hasOct && branchCount === 0) {
         const cols =
           "(month, branch, sort_order, production_m3, distribution_m3, billed_m3, loss_m3, nrw_pct, sl_installed, sl_active)";
         const placeholders: string[] = [];
@@ -400,7 +417,12 @@ export async function upsertMonthlyBilled(r: {
 }
 
 export async function deleteMonthlyBilled(month: string): Promise<void> {
-  await query(`DELETE FROM monthly_billed WHERE month = $1`, [month]);
+  // Hapus rincian cabang bersama bulannya dalam satu transaksi agar tidak
+  // meninggalkan baris orphan (termasuk pada DB lama yang dibuat sebelum FK CASCADE).
+  await withTransaction(async (client) => {
+    await client.query(`DELETE FROM monthly_branch_billed WHERE month = $1`, [month]);
+    await client.query(`DELETE FROM monthly_billed WHERE month = $1`, [month]);
+  });
 }
 
 export interface MonthlyReadingRecap {

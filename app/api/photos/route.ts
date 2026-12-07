@@ -1,15 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { put } from "@vercel/blob";
+import { isBlobConfigured } from "@/lib/blob";
 
 // Upload foto bukti pengukuran (1 foto per pengukuran).
 // Klien mengompres dulu (maks 1280px, JPEG q70) sebelum mengunggah.
 // Kalau BLOB_READ_WRITE_TOKEN belum diatur, fitur foto nonaktif: endpoint
 // menjawab 503 dengan pesan yang jelas — aplikasi TIDAK crash dan simpan
 // pengukuran tetap jalan tanpa foto.
-
-function isBlobConfigured(): boolean {
-  return !!process.env.BLOB_READ_WRITE_TOKEN;
-}
+// Penghapusan objek Blob dilakukan saat pengukuran dihapus atau fotonya diganti
+// (lihat app/api/measurements/route.ts dan lib/blob.ts).
 
 export async function GET() {
   return NextResponse.json({ ok: true, enabled: isBlobConfigured() });

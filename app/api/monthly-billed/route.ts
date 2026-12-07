@@ -64,7 +64,13 @@ export async function POST(req: NextRequest) {
         { status: 400 },
       );
     }
-    if (sl < 0 || m3 < 0 || harga_air < 0 || materai < 0) {
+    if (
+      sl < 0 ||
+      m3 < 0 ||
+      harga_air < 0 ||
+      materai < 0 ||
+      (branches !== null && branches < 0)
+    ) {
       return NextResponse.json(
         { ok: false, error: "Angka tidak boleh negatif." },
         { status: 400 },

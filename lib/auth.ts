@@ -1,9 +1,21 @@
-// Sesi login berbasis HMAC stateless dengan masa berlaku (exp) yang diverifikasi di server.
-// Format cookie: "v2.<exp_epoch_seconds>.<hmac_sha256_hex>"
-// Signature = HMAC-SHA256(APP_PASSWORD, "scada-harian-session:v2.<exp_epoch_seconds>")
+// Sesi login berbasis HMAC dengan masa berlaku (exp) + pengenal unik (jti)
+// yang diverifikasi di server serta mendukung revokasi saat logout.
+// Format cookie:
+//   v2 (password bersama): "v2.<exp_epoch_seconds>.<jti_hex>.<hmac_sha256_hex>"
+//   v3 (akun username):    "v3.<username_b64url>.<exp_epoch_seconds>.<jti_hex>.<hmac_sha256_hex>"
+// Token v2/v3 lama tanpa <jti> tetap diterima sampai habis masa berlakunya
+// (agar pengguna aktif saat deploy tidak langsung terlempar) dan tetap bisa
+// direvoke saat logout memakai kunci fallback "legacy:<hmac>".
+//
+// Revokasi server-side: saat logout, `jti` disimpan di tabel Postgres
+// `revoked_sessions` (lihat lib/session-revocation.ts) dan dicek di middleware
+// lewat Neon HTTP SQL (`isSessionRevokedEdge`). Bila DATABASE_URL kosong atau
+// memakai Postgres non-Neon tanpa endpoint HTTP SQL, logout hanya menghapus
+// cookie browser — rotasi APP_PASSWORD tetap menjadi kill switch global yang
+// langsung membatalkan semua token sesi (termasuk salinan sebelum logout).
 //
 // Berfungsi di Edge runtime (middleware) maupun Node runtime (API routes)
-// karena memakai Web Crypto (globalThis.crypto.subtle).
+// karena hanya memakai Web Crypto (globalThis.crypto) dan fetch standar.
 // Password TIDAK PERNAH ditulis di kode — hanya dari env var APP_PASSWORD.
 
 export const SESSION_COOKIE = "scada_session";
@@ -102,7 +114,26 @@ export async function verifyPassword(
   );
 }
 
-/** Buat token sesi stateless dengan timestamp kedaluwarsa yang ditandatangani
+const JTI_PATTERN = /^[0-9a-f]{32}$/;
+
+/** Pengenal unik sesi (128-bit acak, 32 karakter hex) untuk revokasi saat logout. */
+function generateJti(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return toHex(bytes.buffer);
+}
+
+export interface ParsedSession {
+  version: "v2" | "v3";
+  /** Pengenal revokasi: `jti` acak 32-hex untuk token baru, atau `legacy:<sig>` untuk token lama tanpa jti. */
+  jti: string;
+  expSeconds: number;
+  username: string | null;
+}
+
+export type RevocationChecker = (jti: string) => Promise<boolean>;
+
+/** Buat token sesi dengan timestamp kedaluwarsa & jti yang ditandatangani
  * HMAC-SHA256. maxAgeSeconds default 8 jam; isi 24 jam untuk "Remember me". */
 export async function createSessionToken(
   secret: string,
@@ -110,13 +141,14 @@ export async function createSessionToken(
   maxAgeSeconds: number = SESSION_MAX_AGE_SECONDS,
 ): Promise<string> {
   const expSeconds = Math.floor(nowMs / 1000) + maxAgeSeconds;
-  const payload = `${SESSION_VERSION}.${expSeconds}`;
+  const jti = generateJti();
+  const payload = `${SESSION_VERSION}.${expSeconds}.${jti}`;
   const sigHex = await signSessionPayload(secret, payload);
   return `${payload}.${sigHex}`;
 }
 
-/** Buat token sesi akun username+password (v3): "v3.<username_b64url>.<exp>.<hmac>".
- * Username (sudah dinormalisasi lowercase) ikut ditandatangani. */
+/** Buat token sesi akun username+password (v3): "v3.<username_b64url>.<exp>.<jti>.<hmac>".
+ * Username dan jti ikut ditandatangani. */
 export async function createUserSessionToken(
   secret: string,
   username: string,
@@ -124,7 +156,8 @@ export async function createUserSessionToken(
   nowMs = Date.now(),
 ): Promise<string> {
   const expSeconds = Math.floor(nowMs / 1000) + maxAgeSeconds;
-  const payload = `${USER_SESSION_VERSION}.${encodeUsername(username)}.${expSeconds}`;
+  const jti = generateJti();
+  const payload = `${USER_SESSION_VERSION}.${encodeUsername(username)}.${expSeconds}.${jti}`;
   const sigHex = await signSessionPayload(secret, payload);
   return `${payload}.${sigHex}`;
 }
@@ -132,63 +165,171 @@ export async function createUserSessionToken(
 /** Alias kompatibilitas mundur — gunakan `createSessionToken` untuk kode baru. */
 export const expectedSessionToken = createSessionToken;
 
-/** Verifikasi format token, masa berlaku `exp` di sisi server, dan tanda tangan
- * HMAC secara constant-time. Token lama tanpa `exp` (v1) otomatis ditolak.
- * Menerima v2 (login password bersama) dan v3 (akun username+password). */
+/** Verifikasi format, masa berlaku `exp`, dan tanda tangan HMAC secara
+ * constant-time, lalu kembalikan metadata sesi (termasuk `jti` untuk revokasi).
+ * Mengembalikan null bila token rusak, kedaluwarsa, atau tanda tangan tidak cocok. */
+export async function parseSessionToken(
+  cookieValue: string | undefined | null,
+  secret: string | undefined,
+  nowMs = Date.now(),
+): Promise<ParsedSession | null> {
+  if (!cookieValue || !secret) return null;
+  const parts = cookieValue.split(".");
+  const version = parts[0];
+  const nowSeconds = Math.floor(nowMs / 1000);
+
+  if (version === SESSION_VERSION) {
+    let expStr: string;
+    let jti: string;
+    let sigHex: string;
+    let payload: string;
+
+    if (parts.length === 4) {
+      [, expStr, jti, sigHex] = parts;
+      if (!JTI_PATTERN.test(jti)) return null;
+      payload = `${version}.${expStr}.${jti}`;
+    } else if (parts.length === 3) {
+      // Kompatibilitas mundur untuk cookie v2 lama sebelum penambahan jti.
+      [, expStr, sigHex] = parts;
+      jti = `legacy:${sigHex}`;
+      payload = `${version}.${expStr}`;
+    } else {
+      return null;
+    }
+
+    if (!/^\d{1,12}$/.test(expStr)) return null;
+    if (!/^[0-9a-f]{64}$/.test(sigHex)) return null;
+    const expSeconds = Number(expStr);
+    if (!Number.isSafeInteger(expSeconds)) return null;
+    if (nowSeconds >= expSeconds) return null;
+    const expectedSig = await signSessionPayload(secret, payload);
+    if (!constantTimeEqualStrings(sigHex, expectedSig)) return null;
+    return { version: SESSION_VERSION, jti, expSeconds, username: null };
+  }
+
+  if (version === USER_SESSION_VERSION) {
+    let userB64: string;
+    let expStr: string;
+    let jti: string;
+    let sigHex: string;
+    let payload: string;
+
+    if (parts.length === 5) {
+      [, userB64, expStr, jti, sigHex] = parts;
+      if (!JTI_PATTERN.test(jti)) return null;
+      payload = `${version}.${userB64}.${expStr}.${jti}`;
+    } else if (parts.length === 4) {
+      // Kompatibilitas mundur untuk cookie v3 lama sebelum penambahan jti.
+      [, userB64, expStr, sigHex] = parts;
+      jti = `legacy:${sigHex}`;
+      payload = `${version}.${userB64}.${expStr}`;
+    } else {
+      return null;
+    }
+
+    const username = decodeUsername(userB64);
+    if (username === null) return null;
+    if (!/^\d{1,12}$/.test(expStr)) return null;
+    if (!/^[0-9a-f]{64}$/.test(sigHex)) return null;
+    const expSeconds = Number(expStr);
+    if (!Number.isSafeInteger(expSeconds)) return null;
+    if (nowSeconds >= expSeconds) return null;
+    const expectedSig = await signSessionPayload(secret, payload);
+    if (!constantTimeEqualStrings(sigHex, expectedSig)) return null;
+    return { version: USER_SESSION_VERSION, jti, expSeconds, username };
+  }
+
+  return null;
+}
+
+/** Verifikasi format token, masa berlaku `exp` di sisi server, tanda tangan
+ * HMAC secara constant-time, dan (bila `isRevoked` diberikan) status revokasi
+ * server-side di tabel `revoked_sessions`. Token lama tanpa `exp` (v1) ditolak. */
 export async function isValidSession(
   cookieValue: string | undefined | null,
   secret: string | undefined,
   nowMs = Date.now(),
+  isRevoked?: RevocationChecker,
 ): Promise<boolean> {
-  if (!cookieValue || !secret) return false;
-  const parts = cookieValue.split(".");
-  const version = parts[0];
-
-  if (version === SESSION_VERSION) {
-    if (parts.length !== 3) return false;
-    const [, expStr, sigHex] = parts;
-    if (!/^\d{1,12}$/.test(expStr)) return false;
-    if (!/^[0-9a-f]{64}$/.test(sigHex)) return false;
-    const expSeconds = Number(expStr);
-    if (!Number.isSafeInteger(expSeconds)) return false;
-    const nowSeconds = Math.floor(nowMs / 1000);
-    if (nowSeconds >= expSeconds) return false;
-    const expectedSig = await signSessionPayload(secret, `${version}.${expStr}`);
-    return constantTimeEqualStrings(sigHex, expectedSig);
+  const parsed = await parseSessionToken(cookieValue, secret, nowMs);
+  if (!parsed) return false;
+  if (isRevoked) {
+    if (await isRevoked(parsed.jti)) return false;
   }
-
-  if (version === USER_SESSION_VERSION) {
-    if (parts.length !== 4) return false;
-    const [, userB64, expStr, sigHex] = parts;
-    if (decodeUsername(userB64) === null) return false;
-    if (!/^\d{1,12}$/.test(expStr)) return false;
-    if (!/^[0-9a-f]{64}$/.test(sigHex)) return false;
-    const expSeconds = Number(expStr);
-    if (!Number.isSafeInteger(expSeconds)) return false;
-    const nowSeconds = Math.floor(nowMs / 1000);
-    if (nowSeconds >= expSeconds) return false;
-    const expectedSig = await signSessionPayload(
-      secret,
-      `${version}.${userB64}.${expStr}`,
-    );
-    return constantTimeEqualStrings(sigHex, expectedSig);
-  }
-
-  return false;
+  return true;
 }
 
 /** Username dari token sesi v3 yang valid; null untuk token v2 (login
- * password bersama, tanpa identitas) atau token tidak valid. */
+ * password bersama, tanpa identitas) atau token tidak valid/direvoke. */
 export async function getSessionUsername(
   cookieValue: string | undefined | null,
   secret: string | undefined,
   nowMs = Date.now(),
+  isRevoked?: RevocationChecker,
 ): Promise<string | null> {
-  if (!cookieValue || !secret) return null;
-  const parts = cookieValue.split(".");
-  if (parts[0] !== USER_SESSION_VERSION || parts.length !== 4) return null;
-  if (!(await isValidSession(cookieValue, secret, nowMs))) return null;
-  return decodeUsername(parts[1]);
+  const parsed = await parseSessionToken(cookieValue, secret, nowMs);
+  if (!parsed || parsed.version !== USER_SESSION_VERSION || !parsed.username) {
+    return null;
+  }
+  if (isRevoked) {
+    if (await isRevoked(parsed.jti)) return null;
+  }
+  return parsed.username;
+}
+
+/** Cek revokasi `jti` dari Edge runtime (middleware) lewat Neon HTTP SQL API
+ * tanpa dependensi tambahan dan tanpa driver TCP `pg`.
+ * - Hanya aktif bila DATABASE_URL mengarah ke Neon / Vercel Postgres
+ *   (`*.neon.tech` atau `*.vercel-storage.com`).
+ * - Bila DATABASE_URL kosong, non-Neon, tabel belum dibuat (`42P01`), atau
+ *   Neon tidak terjangkau sementara: fail-open (false) agar petugas tidak
+ *   terkunci; rotasi APP_PASSWORD tetap menjadi kill switch global. */
+export async function isSessionRevokedEdge(
+  jti: string,
+  dbUrl: string | undefined = process.env.DATABASE_URL,
+): Promise<boolean> {
+  if (!jti || !dbUrl) return false;
+  let host: string;
+  try {
+    host = new URL(dbUrl).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (!host.endsWith(".neon.tech") && !host.endsWith(".vercel-storage.com")) {
+    return false;
+  }
+  try {
+    const res = await fetch(`https://${host}/sql`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Neon-Connection-String": dbUrl,
+      },
+      body: JSON.stringify({
+        query:
+          "SELECT 1 FROM revoked_sessions WHERE jti = $1 AND expires_at > NOW() LIMIT 1",
+        params: [jti],
+      }),
+      cache: "no-store",
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => null)) as {
+        code?: string;
+      } | null;
+      // 42P01 = tabel revoked_sessions belum dibuat (belum ada sesi yang pernah logout).
+      if (errBody?.code === "42P01") return false;
+      console.error("[auth] Gagal cek revoked_sessions di Edge:", res.status);
+      return false;
+    }
+    const data = (await res.json().catch(() => null)) as {
+      rows?: unknown[];
+    } | null;
+    return Array.isArray(data?.rows) && data.rows.length > 0;
+  } catch (e) {
+    console.error("[auth] Error cek revoked_sessions di Edge:", e);
+    return false;
+  }
 }
 
 export function getAppPassword(): string | undefined {
