@@ -172,6 +172,16 @@ export async function ensureSchema(): Promise<void> {
             SET production_m3 = 1038148.11, distribution_m3 = 1036354.66
           WHERE month = '2026-10' AND production_m3 IS NULL`,
       );
+      // Produksi & distribusi Nov 2026 (lap. teknik Bagian Produksi,
+      // 9 Des 2026: produksi 1.047.766,90 m³, distribusi 1.045.352,74 m³)
+      // — hanya diisi bila baris Nov sudah ada (masuk via paste console
+      // user 7 Des 2026, angka interim dashboard) tapi kolomnya masih
+      // kosong. Pola sama seperti backfill Okt di atas.
+      await p.query(
+        `UPDATE monthly_billed
+            SET production_m3 = 1047766.9, distribution_m3 = 1045352.74
+          WHERE month = '2026-11' AND production_m3 IS NULL`,
+      );
       // Seed rincian per cabang Okt 2026 (20 baris, dari file Bagian
       // Produksi — lib/monthlyBranchSeed.ts) — hanya bila bulan 2026-10
       // memang ada di monthly_billed dan rincian cabangnya belum ada.
