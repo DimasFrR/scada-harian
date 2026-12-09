@@ -3,7 +3,7 @@
 // Kalau DATABASE_URL tidak diset, query() melempar DbNotConfigured dan
 // halaman/API menampilkan pesan setup, bukan crash.
 import { Pool, PoolClient } from "pg";
-import { OCT_2026_BRANCH_ROWS } from "./monthlyBranchSeed";
+import { NOV_2026_BRANCH_ROWS, OCT_2026_BRANCH_ROWS } from "./monthlyBranchSeed";
 import { POINTS } from "./points";
 
 export class DbNotConfigured extends Error {
@@ -143,17 +143,23 @@ export async function ensureSchema(): Promise<void> {
         mb: string;
         p: string;
         bb: string;
+        bb_nov: string;
         has_oct: boolean;
+        has_nov: boolean;
       }>(
         `SELECT (SELECT COUNT(*)::text FROM monthly_billed) AS mb,
                 (SELECT COUNT(*)::text FROM points) AS p,
                 (SELECT COUNT(*)::text FROM monthly_branch_billed WHERE month = '2026-10') AS bb,
-                EXISTS(SELECT 1 FROM monthly_billed WHERE month = '2026-10') AS has_oct`,
+                (SELECT COUNT(*)::text FROM monthly_branch_billed WHERE month = '2026-11') AS bb_nov,
+                EXISTS(SELECT 1 FROM monthly_billed WHERE month = '2026-10') AS has_oct,
+                EXISTS(SELECT 1 FROM monthly_billed WHERE month = '2026-11') AS has_nov`,
       );
       const mbCount = Number(counts[0].mb);
       const pointsCount = Number(counts[0].p);
       const branchCount = Number(counts[0].bb);
+      const branchNovCount = Number(counts[0].bb_nov);
       const hasOct = mbCount === 0 || counts[0].has_oct;
+      const hasNov = counts[0].has_nov;
       // Seed Oktober 2026 (terverifikasi dari Lap DRD Excel, 18 Nov 2026)
       // — hanya bila tabel masih kosong.
       if (mbCount === 0) {
@@ -191,6 +197,38 @@ export async function ensureSchema(): Promise<void> {
         const placeholders: string[] = [];
         const params: unknown[] = [];
         OCT_2026_BRANCH_ROWS.forEach((r, i) => {
+          const b = i * 10;
+          placeholders.push(
+            `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}, $${b + 9}, $${b + 10})`,
+          );
+          params.push(
+            r.month,
+            r.branch,
+            r.sort_order,
+            r.production_m3,
+            r.distribution_m3,
+            r.billed_m3,
+            r.loss_m3,
+            r.nrw_pct,
+            r.sl_installed,
+            r.sl_active,
+          );
+        });
+        await p.query(
+          `INSERT INTO monthly_branch_billed ${cols} VALUES ${placeholders.join(", ")} ON CONFLICT (month, branch) DO NOTHING`,
+          params as never[],
+        );
+      }
+      // Seed rincian per cabang Nov 2026 (20 baris, dari file Bagian
+      // Produksi — lib/monthlyBranchSeed.ts) — hanya bila bulan 2026-11
+      // memang ada di monthly_billed dan rincian cabangnya belum ada.
+      // Pola sama seperti Okt di atas.
+      if (hasNov && branchNovCount === 0) {
+        const cols =
+          "(month, branch, sort_order, production_m3, distribution_m3, billed_m3, loss_m3, nrw_pct, sl_installed, sl_active)";
+        const placeholders: string[] = [];
+        const params: unknown[] = [];
+        NOV_2026_BRANCH_ROWS.forEach((r, i) => {
           const b = i * 10;
           placeholders.push(
             `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5}, $${b + 6}, $${b + 7}, $${b + 8}, $${b + 9}, $${b + 10})`,
